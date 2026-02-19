@@ -1,0 +1,45 @@
+# Environment
+.env
+.env.local
+.env.production
+
+# Secrets
+*.key
+*.pem
+*.gpg
+secrets/
+
+# Backups
+backups/
+*.sql
+*.sql.gz
+*.sql.gz.gpg
+
+# Logs
+*.log
+logs/
+/var/log/
+
+# Docker
+.dockerignore
+
+# Database data
+db-data/
+redis-data/
+prometheus-data/
+grafana-data/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Temporary files
+temp/
+tmp/
+*.tmp

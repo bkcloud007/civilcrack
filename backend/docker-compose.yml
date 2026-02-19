@@ -1,0 +1,243 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  supabase-db:
+    image: supabase/postgres:15.1.0.147
+    container_name: civilaura-db
+    restart: always
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: civilaura
+      POSTGRES_USER: postgres
+    volumes:
+      - ./db-data:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: [ "CMD", "pg_isready", "-U", "postgres" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - civilaura-network
+
+  # PgBouncer (Connection Pooling)
+  pgbouncer:
+    image: edoburu/pgbouncer:1.18
+    container_name: civilaura-pgbouncer
+    restart: always
+    environment:
+      DB_HOST: supabase-db
+      DB_PORT: 5432
+      DB_USER: postgres
+      DB_PASSWORD: ${DB_PASSWORD}
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 2000
+      DEFAULT_POOL_SIZE: 25
+      MIN_POOL_SIZE: 10
+      RESERVE_POOL_SIZE: 5
+    depends_on:
+      supabase-db:
+        condition: service_healthy
+    ports:
+      - "6432:5432"
+    healthcheck:
+      test: [ "CMD", "psql", "-h", "localhost", "-U", "postgres", "-c", "SELECT 1" ]
+      interval: 15s
+    networks:
+      - civilaura-network
+
+  # Redis (Leaderboards + Cache)
+  redis:
+    image: redis:7-alpine
+    container_name: civilaura-redis
+    restart: always
+    command: redis-server --maxmemory 512mb --maxmemory-policy allkeys-lru --requirepass ${REDIS_PASSWORD}
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: [ "CMD", "redis-cli", "--raw", "incr", "ping" ]
+      interval: 5s
+    networks:
+      - civilaura-network
+
+  # Supabase Kong API Gateway
+  supabase-kong:
+    image: kong:3.4-alpine
+    container_name: civilaura-kong
+    restart: always
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /kong.yml
+      KONG_PLUGINS: bundled,rate-limiting,request-termination
+    ports:
+      - "8000:8000"
+      - "8443:8443"
+      - "8001:8001"
+    volumes:
+      - ./kong.yml:/kong.yml
+    depends_on:
+      - pgbouncer
+    healthcheck:
+      test: [ "CMD", "kong", "health" ]
+      interval: 10s
+    networks:
+      - civilaura-network
+
+  # Supabase Auth
+  supabase-auth:
+    image: supabase/gotrue:latest
+    container_name: civilaura-auth
+    restart: always
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://postgres:${DB_PASSWORD}@pgbouncer:5432/civilaura?sslmode=disable
+      GOTRUE_SITE_URL: ${SITE_URL}
+      GOTRUE_JWT_SECRET: ${JWT_SECRET}
+      GOTRUE_JWT_EXP: 3600
+      GOTRUE_EXTERNAL_PHONE_ENABLED: "true"
+      GOTRUE_SMS_PROVIDER: twilio
+      GOTRUE_SMS_TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID}
+      GOTRUE_SMS_TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN}
+      GOTRUE_SMS_TWILIO_MESSAGE_SERVICE_SID: ${TWILIO_MESSAGE_SERVICE_SID}
+    depends_on:
+      - pgbouncer
+    ports:
+      - "9999:9999"
+    networks:
+      - civilaura-network
+
+  # Supabase Realtime
+  supabase-realtime:
+    image: supabase/realtime:latest
+    container_name: civilaura-realtime
+    restart: always
+    environment:
+      DB_HOST: pgbouncer
+      DB_PORT: 5432
+      DB_USER: postgres
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: civilaura
+      DB_SSL: "false"
+      PORT: 4000
+      JWT_SECRET: ${JWT_SECRET}
+    depends_on:
+      - pgbouncer
+    ports:
+      - "4000:4000"
+    networks:
+      - civilaura-network
+
+  # Supabase Storage
+  supabase-storage:
+    image: supabase/storage-api:latest
+    container_name: civilaura-storage
+    restart: always
+    environment:
+      ANON_KEY: ${ANON_KEY}
+      SERVICE_KEY: ${SERVICE_KEY}
+      POSTGREST_URL: http://supabase-rest:3000
+      PGRST_JWT_SECRET: ${JWT_SECRET}
+      DATABASE_URL: postgres://postgres:${DB_PASSWORD}@pgbouncer:5432/civilaura
+      FILE_SIZE_LIMIT: 52428800
+      STORAGE_BACKEND: file
+      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+    depends_on:
+      - pgbouncer
+      - supabase-rest
+    ports:
+      - "5000:5000"
+    volumes:
+      - storage-data:/var/lib/storage
+    networks:
+      - civilaura-network
+
+  # PostgREST (REST API)
+  supabase-rest:
+    image: postgrest/postgrest:latest
+    container_name: civilaura-rest
+    restart: always
+    environment:
+      PGRST_DB_URI: postgres://postgres:${DB_PASSWORD}@pgbouncer:5432/civilaura
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${JWT_SECRET}
+      PGRST_DB_USE_LEGACY_GUCS: "false"
+    depends_on:
+      - pgbouncer
+    ports:
+      - "3000:3000"
+    networks:
+      - civilaura-network
+
+  # Prometheus (Metrics)
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: civilaura-prometheus
+    restart: always
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./alert-rules.yml:/etc/prometheus/alert-rules.yml
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.retention.time=30d'
+    networks:
+      - civilaura-network
+
+  # AlertManager (Alerts)
+  alertmanager:
+    image: prom/alertmanager:latest
+    container_name: civilaura-alertmanager
+    restart: always
+    volumes:
+      - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml
+    ports:
+      - "9093:9093"
+    networks:
+      - civilaura-network
+
+  # Grafana (Dashboard)
+  grafana:
+    image: grafana/grafana:latest
+    container_name: civilaura-grafana
+    restart: always
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD}
+      GF_INSTALL_PLUGINS: redis-datasource
+    ports:
+      - "3001:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/dashboards:/etc/grafana/provisioning/dashboards
+    networks:
+      - civilaura-network
+
+  # Node Exporter (Server Metrics)
+  node-exporter:
+    image: prom/node-exporter:latest
+    container_name: civilaura-node-exporter
+    restart: always
+    ports:
+      - "9100:9100"
+    networks:
+      - civilaura-network
+
+volumes:
+  redis-data:
+  storage-data:
+  prometheus-data:
+  grafana-data:
+
+
+networks:
+  civilaura-network:
+    driver: bridge

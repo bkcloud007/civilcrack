@@ -1,0 +1,59 @@
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: 'default'
+  group_by: ['alertname']
+  group_wait: 10s
+  group_interval: 10s
+  repeat_interval: 1h
+
+  routes:
+    # Critical alerts → Email + Telegram
+    - match:
+        severity: critical
+      receiver: all_channels
+      continue: true
+
+    # Warnings → Telegram only
+    - match:
+        severity: warning
+      receiver: telegram_only
+
+receivers:
+  # Default (no-op)
+  - name: 'default'
+
+  # Email notifications
+  - name: 'email'
+    email_configs:
+      - to: 'your.email@gmail.com'
+        from: 'alerts@civilaura.app'
+        smarthost: 'smtp.resend.com:587'
+        auth_username: 'resend'
+        auth_password: '${RESEND_API_KEY}'
+        headers:
+          Subject: '🚨 CivilAura Alert: {{ .GroupLabels.alertname }}'
+
+  # Telegram bot
+  - name: 'telegram_only'
+    telegram_configs:
+      - bot_token: '${TELEGRAM_BOT_TOKEN}'
+        chat_id: ${TELEGRAM_CHAT_ID}
+        message: |
+          {{ range .Alerts }}
+          {{ .Annotations.summary }}
+          {{ .Annotations.description }}
+          {{ end }}
+
+  # All channels combined
+  - name: 'all_channels'
+    email_configs:
+      - to: 'your.email@gmail.com'
+        from: 'alerts@civilaura.app'
+        smarthost: 'smtp.resend.com:587'
+        auth_username: 'resend'
+        auth_password: '${RESEND_API_KEY}'
+    telegram_configs:
+      - bot_token: '${TELEGRAM_BOT_TOKEN}'
+        chat_id: ${TELEGRAM_CHAT_ID}

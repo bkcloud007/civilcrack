@@ -1,0 +1,183 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # Backend Tests
+  backend-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      
+      - name: Start Test Database
+        run: |
+          cd backend
+          docker-compose -f docker-compose.test.yml up -d postgres
+          
+      - name: Run Migrations
+        run: |
+          docker exec postgres psql -U postgres -f /migrations/001_initial_schema.sql
+
+      - name: Verify Database
+        run: |
+          docker exec postgres psql -U postgres -c "\dt"
+
+  # Flutter Build & Test
+  mobile-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.1'
+          channel: 'stable'
+      
+      - name: Install Dependencies
+        run: |
+          cd mobile
+          flutter pub get
+      
+      - name: Run Unit Tests
+        run: |
+          cd mobile
+          flutter test
+      
+      - name: Build APK
+        run: |
+          cd mobile
+          flutter build apk --release
+      
+      - name: Upload APK
+        uses: actions/upload-artifact@v3
+        with:
+          name: app-release-apk
+          path: mobile/build/app/outputs/flutter-apk/app-release.apk
+
+  # Admin Portal Build
+  admin-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      
+      - name: Setup Node.js
+        uses: actions/setup-node@v3
+        with:
+          node-version: '18'
+      
+      - name: Install Dependencies
+        run: |
+          cd admin
+          npm ci
+      
+      - name: Build
+        run: |
+          cd admin
+          npm run build
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      
+      - name: Upload Build
+        uses: actions/upload-artifact@v3
+        with:
+          name: admin-build
+          path: admin/.next/
+
+  # Deploy to Production
+  deploy-production:
+   runs-on: ubuntu-latest
+    needs: [backend-test, mobile-build, admin-build]
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v3
+      
+      - name: Deploy Backend
+        uses: appleboy/ssh-action@master
+        with:
+          host: ${{ secrets.PROD_SERVER_HOST }}
+          username: ${{ secrets.PROD_SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            cd /opt/civilaura-backend
+            git pull origin main
+            docker-compose down
+            docker-compose up -d
+            docker-compose logs --tail=50
+      
+      - name: Deploy Admin Portal
+        uses: appleboy/ssh-action@master
+        with:
+          host: ${{ secrets.PROD_SERVER_HOST }}
+          username: ${{ secrets.PROD_SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            cd /opt/civilaura-backend/admin
+            git pull origin main
+            npm install
+            npm run build
+            pm2 restart civilaura-admin
+      
+      - name: Health Check
+        run: |
+          sleep 30
+          curl -f https://api.civilaura.com/health || exit 1
+          curl -f https://admin.civilaura.com || exit 1
+
+  # Load Testing
+  load-test:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v3
+      
+      - name: Setup k6
+        run: |
+          sudo apt-key adv --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys C5AD17C747E3415A3642D57D77C6C491D6AC1D69
+          echo "deb https://dl.k6.io/deb stable main" | sudo tee /etc/apt/sources.list.d/k6.list
+          sudo apt-get update
+          sudo apt-get install k6
+      
+      - name: Run Load Tests
+        run: |
+          cd backend/tests
+          k6 run load-test.js
+        env:
+          API_BASE_URL: https://api.civilaura.com
+
+  # Security Scan
+  security-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      
+      - name: Run Trivy Security Scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+      
+      - name: Upload Trivy Results
+        uses: github/codeql-action/upload-sarif@v2
+        with:
+          sarif_file: 'trivy-results.sarif'
+
+  # Slack Notification
+  notify:
+    runs-on: ubuntu-latest
+    needs: [deploy-production]
+    if: always()
+    steps:
+      - name: Send Slack Notification
+        uses: 8398a7/action-slack@v3
+        with:
+          status: ${{ job.status }}
+          text: 'CivilAura deployment completed!'
+          webhook_url: ${{ secrets.SLACK_WEBHOOK }}

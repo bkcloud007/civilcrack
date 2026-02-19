@@ -1,0 +1,93 @@
+groups:
+  - name: critical_alerts
+    interval: 30s
+    rules:
+      # High CPU Usage
+      - alert: HighCPUUsage
+        expr: 100 - (avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[2m])) * 100) > 80
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "🔴 CPU usage above 80% for 2 minutes"
+          description: "Server CPU: {{ $value }}%"
+
+      # High Memory Usage
+      - alert: HighMemoryUsage
+        expr: (node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes) / node_memory_MemTotal_bytes * 100 > 85
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "🔴 Memory usage critical (>85%)"
+          description: "Memory: {{ $value }}%"
+
+      # Slow API Response
+      - alert: SlowAPIResponse
+        expr: histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m])) > 1
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "⚠️ API response time >1 second"
+          description: "95th percentile: {{ $value }}s"
+
+      # High Database Connections
+      - alert: HighDBConnections
+        expr: pg_stat_database_numbackends > 900
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "⚠️ DB connections critical (>900/1000)"
+          description: "Current connections: {{ $value }}"
+
+      # High Error Rate
+      - alert: HighErrorRate
+        expr: rate(http_requests_total{status=~"5.."}[5m]) / rate(http_requests_total[5m]) * 100 > 2
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "🔴 Error rate >2%"
+          description: "Error rate: {{ $value }}%"
+
+      # Redis Down
+      - alert: RedisDown
+        expr: up{job="redis"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "🔴 REDIS IS DOWN!"
+          description: "Redis service is not responding"
+
+      # PostgreSQL Down
+      - alert: PostgreSQLDown
+        expr: up{job="postgres"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "🔴 POSTGRESQL IS DOWN!"
+          description: "Database is not responding"
+
+      # Low Disk Space
+      - alert: LowDiskSpace
+        expr: (node_filesystem_avail_bytes / node_filesystem_size_bytes) * 100 < 15
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "⚠️ Disk space <15%"
+          description: "Available: {{ $value }}%"
+
+      # High Redis Memory
+      - alert: HighRedisMemory
+        expr: redis_memory_used_bytes / redis_memory_max_bytes * 100 > 90
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "⚠️ Redis memory usage >90%"
+          description: "Redis memory: {{ $value }}%"

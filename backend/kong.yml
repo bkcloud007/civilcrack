@@ -1,0 +1,103 @@
+_format_version: "3.0"
+
+services:
+  - name: supabase-rest
+    url: http://supabase-rest:3000
+    routes:
+      # Auth endpoints
+      - name: auth
+        paths:
+          - /auth
+        plugins:
+          - name: rate-limiting
+            config:
+              minute: 10
+              hour: 100
+              policy: local
+              fault_tolerant: true
+
+      # Exams API
+      - name: exams
+        paths:
+          - /rest/v1/exams
+          - /rest/v1/questions
+        plugins:
+          - name: rate-limiting
+            config:
+              second: 5
+              minute: 100
+              policy: redis
+              redis_host: redis
+              redis_port: 6379
+              redis_password: ${REDIS_PASSWORD}
+
+      # Submit exam (strict rate limit)
+      - name: submit-exam
+        paths:
+          - /rest/v1/exam_attempts
+        methods:
+          - POST
+        plugins:
+          - name: rate-limiting
+            config:
+              minute: 2
+              hour: 50
+              policy: redis
+              redis_host: redis
+              redis_port: 6379
+              redis_password: ${REDIS_PASSWORD}
+
+      # Leaderboard (heavy read traffic)
+      - name: leaderboard
+        paths:
+          - /rest/v1/leaderboard
+        plugins:
+          - name: rate-limiting
+            config:
+              second: 10
+              minute: 200
+              policy: redis
+              redis_host: redis
+              redis_port: 6379
+              redis_password: ${REDIS_PASSWORD}
+
+  # Supabase Auth
+  - name: gotrue
+    url: http://supabase-auth:9999
+    routes:
+      - name: gotrue-all
+        paths:
+          - /auth/v1
+        strip_path: true
+
+  # Supabase Realtime
+  - name: realtime
+    url: http://supabase-realtime:4000
+    routes:
+      - name: realtime-all
+        paths:
+          - /realtime
+        strip_path: true
+        plugins:
+          - name: rate-limiting
+            config:
+              second: 10
+              policy: local
+
+  # Supabase Storage
+  - name: storage
+    url: http://supabase-storage:5000
+    routes:
+      - name: storage-all
+        paths:
+          - /storage/v1
+        strip_path: true
+        plugins:
+          - name: rate-limiting
+            config:
+              second: 10
+              minute: 200
+              policy: redis
+              redis_host: redis
+              redis_port: 6379
+              redis_password: ${REDIS_PASSWORD}
